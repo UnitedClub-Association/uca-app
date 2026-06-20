@@ -1,0 +1,187 @@
+# =============================================================================
+# UCA Universal App — Production Deploy Workflow
+# Phase 19 & 20 — Polishing UX Elements and Production Configuration Templates
+# =============================================================================
+#
+# This workflow runs on every push to `main` (or a version tag) and executes:
+#   1. Lint verification (ESLint)
+#   2. TypeScript compilation check (`tsc --noEmit`)
+#   3. Vite production build
+#   4. Tauri desktop application compilation for Windows & Linux
+#
+name: Production Deploy (Lint → Build → Tauri Native)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  NODE_VERSION: 20
+  RUST_VERSION: 1.77
+  CARGO_TERM_COLOR: always
+
+# ── Concurrency: cancel in-progress runs for the same branch ────────────
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ────────────────────────────────────────────────────────────────────
+  # JOB 1: Lint & TypeScript Verification
+  # ────────────────────────────────────────────────────────────────────
+  lint:
+    name: 🧹 Lint & Type Check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+
+    steps:
+      - name: ⬇️ Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚡ Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: 📦 Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: 🔍 Run ESLint
+        run: npm run lint -- --max-warnings=0
+        continue-on-error: false
+
+      - name: 🏗️ TypeScript compilation check (noEmit)
+        run: npx tsc --noEmit --pretty
+
+  # ────────────────────────────────────────────────────────────────────
+  # JOB 2: Vite Production Build
+  # ────────────────────────────────────────────────────────────────────
+  build-web:
+    name: 🌐 Web Production Build
+    runs-on: ubuntu-22.04
+    needs: [ lint ]
+    timeout-minutes: 15
+
+    steps:
+      - name: ⬇️ Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚡ Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: 📦 Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: 🏗️ Build Vite frontend
+        run: npm run build
+
+      - name: 📤 Upload production artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uca-web-build
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # ────────────────────────────────────────────────────────────────────
+  # JOB 3: Tauri Desktop Build (Linux)
+  # ────────────────────────────────────────────────────────────────────
+  tauri-linux:
+    name: 🐧 Tauri Linux Build
+    runs-on: ubuntu-22.04
+    needs: [ lint ]
+    timeout-minutes: 30
+
+    steps:
+      - name: ⬇️ Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚡ Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: 🦀 Setup Rust ${{ env.RUST_VERSION }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+
+      - name: 📦 Install system dependencies (Tauri Linux)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev
+
+      - name: 📦 Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: 🔨 Build Tauri (Linux)
+        run: npx tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+
+      - name: 📤 Upload Tauri Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uca-desktop-linux
+          path: src-tauri/target/release/bundle/
+          retention-days: 14
+          if-no-files-found: error
+
+  # ────────────────────────────────────────────────────────────────────
+  # JOB 4: Tauri Desktop Build (Windows — Cross-compile from ubuntu)
+  # ────────────────────────────────────────────────────────────────────
+  tauri-windows:
+    name: 🪟 Tauri Windows Build
+    runs-on: windows-2022
+    needs: [ lint ]
+    timeout-minutes: 30
+
+    steps:
+      - name: ⬇️ Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ⚡ Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: 🦀 Setup Rust ${{ env.RUST_VERSION }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: 📦 Install frontend dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: 🔨 Build Tauri (Windows)
+        run: npx tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+
+      - name: 📤 Upload Tauri Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: uca-desktop-windows
+          path: src-tauri/target/release/bundle/
+          retention-days: 14
+          if-no-files-found: error

@@ -1,0 +1,4 @@
+openrouter api key:
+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
+deepseek
+sk-894cbb6100df46638086492f6a01de4f
